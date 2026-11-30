@@ -1094,8 +1094,8 @@
             const catalogPayload = await catalogResponse.json()
             if (!catalogResponse.ok || !catalogPayload.success) throw new Error(catalogPayload.error?.message || 'Không tải được danh mục GrizzlySMS.')
             // Các mức giá giới hạn cho USA virtual: giữ 2 mức cũ và thêm
-            // 2 mức gần nhất với $0.004 trong danh sách ảnh: $0.026 và $0.039.
-            const grizzlyPriceCaps = [0.015, 0.025, 0.026, 0.039]
+            // Hai mức mới được nới nhẹ để đủ biên giá khi API Grizzly kiểm tra giá thực tế.
+            const grizzlyPriceCaps = [0.015, 0.025, 0.030, 0.045]
             for (const priceCap of grizzlyPriceCaps) {
               const option = document.createElement('div')
               option.className = 'product-option' + (priceCap === 0.015 ? ' selected' : '')
@@ -1399,7 +1399,7 @@
 
           if (activeProvider === 'grizzly') {
             selectedCallingCode = '1'
-            if ([0.015, 0.025, 0.026, 0.039].includes(Number(settings.maxPrice))) {
+            if ([0.015, 0.025, 0.030, 0.045].includes(Number(settings.maxPrice))) {
               selectedGrizzlyMaxPrice = Number(settings.maxPrice)
               PRODUCT_ID = Math.round(selectedGrizzlyMaxPrice * 1000)
               productOptions.querySelectorAll('.product-option').forEach(option => {
