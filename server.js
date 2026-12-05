@@ -1,16 +1,18 @@
 const http = require('node:http')
 const fs = require('node:fs/promises')
 const path = require('node:path')
-const { spawn } = require('node:child_process')
+const os = require('node:os')
 const express = require('express')
 const { Server } = require('socket.io')
-const os = require('node:os')
 
-const SMSCODE_TOKEN = '59a73e18f8d9f465642abb9da227f336ca8734173b5259d6c2256e1c1962c1d2'
-const GRIZZLY_API_KEY = 'dd00afe86fb143948187acdbff3085ba'
+// API KEY: cấu hình trong Render > Environment
+const SMSCODE_TOKEN = process.env.SMSCODE_TOKEN || ''
+const GRIZZLY_API_KEY = process.env.GRIZZLY_API_KEY || ''
+
 const GRIZZLY_BASE_URL = 'https://api.grizzlysms.com/stubs/handler_api.php'
 const DEFAULT_UPSTREAM = 'https://api.smscode.gg/v2'
 const MAX_BODY_BYTES = 65536
+const GRIZZLY_ALLOWED_PRICES = [0.015, 0.025, 0.030, 0.045]
 
 const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
@@ -73,17 +75,13 @@ function buildQuery(values) {
 
 function matchApiRoute(method, url) {
   if (url.pathname === '/api/catalog/countries') {
-    if (method !== 'GET') {
-      throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
-    }
+    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
     rejectUnknownQuery(url.searchParams, new Set())
     return { upstreamPath: '/catalog/countries' }
   }
 
   if (url.pathname === '/api/catalog/services') {
-    if (method !== 'GET') {
-      throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
-    }
+    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
     rejectUnknownQuery(url.searchParams, new Set(['country_id']))
     const countryId = validateSingleInteger(url.searchParams, 'country_id')
     return {
@@ -92,9 +90,7 @@ function matchApiRoute(method, url) {
   }
 
   if (url.pathname === '/api/catalog/products') {
-    if (method !== 'GET') {
-      throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
-    }
+    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
 
     const allowed = new Set(['country_id', 'platform_id', 'sort', 'limit', 'page'])
     rejectUnknownQuery(url.searchParams, allowed)
@@ -132,22 +128,16 @@ function matchApiRoute(method, url) {
   }
 
   if (url.pathname === '/api/orders/create') {
-    if (method !== 'POST') {
-      throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
-    }
+    if (method !== 'POST') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
     rejectUnknownQuery(url.searchParams, new Set())
     return { upstreamPath: '/orders/create', hasBody: true }
   }
 
   if (url.pathname.startsWith('/api/orders/')) {
-    if (method !== 'GET') {
-      throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
-    }
+    if (method !== 'GET') throw new HttpError(405, 'METHOD_NOT_ALLOWED', 'Phương thức không được hỗ trợ.')
 
     const match = url.pathname.match(/^\/api\/orders\/(\d+)$/)
-    if (!match) {
-      throw new HttpError(400, 'VALIDATION_ERROR', 'Mã đơn không hợp lệ.')
-    }
+    if (!match) throw new HttpError(400, 'VALIDATION_ERROR', 'Mã đơn không hợp lệ.')
 
     const orderId = Number(match[1])
     if (!Number.isSafeInteger(orderId) || orderId < 1) {
@@ -173,11 +163,9 @@ async function readJsonBody(request, maxBytes = MAX_BODY_BYTES) {
 
   for await (const chunk of request) {
     size += chunk.length
-
     if (size > maxBytes) {
       throw new HttpError(413, 'PAYLOAD_TOO_LARGE', 'Dữ liệu gửi lên quá lớn.')
     }
-
     chunks.push(chunk)
   }
 
@@ -193,9 +181,7 @@ function validateCreateBody(body) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'Dữ liệu tạo đơn không hợp lệ.')
   }
 
-  const keys = Object.keys(body)
-
-  if (keys.some((key) => !['product_id', 'quantity'].includes(key))) {
+  if (Object.keys(body).some(key => !['product_id', 'quantity'].includes(key))) {
     throw new HttpError(400, 'VALIDATION_ERROR', 'Dữ liệu tạo đơn chứa trường không được hỗ trợ.')
   }
 
@@ -214,6 +200,10 @@ function validateCreateBody(body) {
 }
 
 async function proxyToSmscode(request, response, route, config) {
+  if (!config.token) {
+    throw new HttpError(503, 'SMSCODE_NOT_CONFIGURED', 'Chưa cấu hình SMSCODE_TOKEN trên Render.')
+  }
+
   const headers = {
     Authorization: `Bearer ${config.token}`,
   }
@@ -273,6 +263,7 @@ async function proxyToSmscode(request, response, route, config) {
 
 function grizzlyErrorMessage(value) {
   const raw = String(value || '').trim()
+
   const messages = {
     BAD_KEY: 'GrizzlySMS API key không hợp lệ. Kiểm tra GRIZZLY_API_KEY trên Render.',
     NO_BALANCE: 'Số dư GrizzlySMS không đủ.',
@@ -281,34 +272,61 @@ function grizzlyErrorMessage(value) {
     BAD_SERVICE: 'Mã dịch vụ TikTok không hợp lệ hoặc không được hỗ trợ.',
     BAD_ACTION: 'GrizzlySMS không hỗ trợ thao tác API này.',
   }
+
   return messages[raw] || raw || 'GrizzlySMS trả về lỗi không xác định.'
 }
 
 async function grizzlyRequest(params, config) {
-  if (!config.grizzlyApiKey) throw new HttpError(503, 'GRIZZLY_NOT_CONFIGURED', 'Chưa cấu hình GRIZZLY_API_KEY trên Render.')
+  if (!config.grizzlyApiKey) {
+    throw new HttpError(503, 'GRIZZLY_NOT_CONFIGURED', 'Chưa cấu hình GRIZZLY_API_KEY trên Render.')
+  }
+
   const url = new URL(GRIZZLY_BASE_URL)
   url.searchParams.set('api_key', config.grizzlyApiKey)
+
   for (const [key, value] of Object.entries(params)) {
-    if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value))
+    if (value !== undefined && value !== null && value !== '') {
+      url.searchParams.set(key, String(value))
+    }
   }
+
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), 25000)
   let response
+
   try {
-    response = await config.fetchImpl(url, { method: 'GET', headers: { accept: 'application/json,text/plain' }, signal: controller.signal })
+    response = await config.fetchImpl(url, {
+      method: 'GET',
+      headers: { accept: 'application/json,text/plain' },
+      signal: controller.signal,
+    })
   } catch {
     throw new HttpError(502, 'GRIZZLY_CONNECTION_ERROR', 'Không thể kết nối GrizzlySMS.')
-  } finally { clearTimeout(timeout) }
+  } finally {
+    clearTimeout(timeout)
+  }
+
   const text = await response.text()
   let data
-  try { data = JSON.parse(text) } catch { data = text.trim() }
-  if (!response.ok) throw new HttpError(502, 'GRIZZLY_HTTP_ERROR', `GrizzlySMS HTTP ${response.status}: ${String(data).slice(0,180)}`)
+
+  try {
+    data = JSON.parse(text)
+  } catch {
+    data = text.trim()
+  }
+
+  if (!response.ok) {
+    throw new HttpError(502, 'GRIZZLY_HTTP_ERROR', `GrizzlySMS HTTP ${response.status}: ${String(data).slice(0, 180)}`)
+  }
+
   if (typeof data === 'string' && /^(BAD_KEY|NO_BALANCE|NO_NUMBERS|SERVICE_UNAVAILABLE_REGION|BAD_SERVICE|BAD_ACTION|ERROR)/.test(data)) {
     throw new HttpError(502, 'GRIZZLY_API_ERROR', grizzlyErrorMessage(data))
   }
+
   if (data && typeof data === 'object' && (data.status === 'error' || data.status === 'ERROR')) {
     throw new HttpError(502, 'GRIZZLY_API_ERROR', grizzlyErrorMessage(data.error || data.message))
   }
+
   return data
 }
 
@@ -316,19 +334,31 @@ async function findGrizzlyTikTokService(config) {
   const payload = await grizzlyRequest({ action: 'getServicesList' }, config)
   const services = Array.isArray(payload) ? payload : (payload?.services || payload?.data || [])
   const found = services.find(item => /tiktok/i.test(String(item?.name || item?.title || '')))
-  if (!found?.code) throw new HttpError(502, 'GRIZZLY_SERVICE_NOT_FOUND', 'Không tìm thấy service TikTok trong danh sách GrizzlySMS.')
+
+  if (!found?.code) {
+    throw new HttpError(502, 'GRIZZLY_SERVICE_NOT_FOUND', 'Không tìm thấy service TikTok trong danh sách GrizzlySMS.')
+  }
+
   return String(found.code)
 }
 
 function normalizeGrizzlyOrder(data = {}) {
-  const smsList = Array.isArray(data.sms) ? data.sms : (data.sms && typeof data.sms === 'object' ? [data.sms] : [])
+  const smsList = Array.isArray(data.sms)
+    ? data.sms
+    : (data.sms && typeof data.sms === 'object' ? [data.sms] : [])
+
   const latestSms = smsList.find(item => item?.code || item?.text) || smsList[0] || {}
   const code = String(latestSms.code || data.smsCode || data.code || '').trim()
   const raw = String(data.status || data.activationStatus || '').toUpperCase()
+
   let status = code ? 'OTP_RECEIVED' : 'ACTIVE'
+
   if (['CANCELED', 'CANCELLED', 'STATUS_CANCEL'].includes(raw)) status = 'CANCELED'
   else if (['EXPIRED', 'TIMEOUT'].includes(raw)) status = 'EXPIRED'
-  else if (['COMPLETED', 'DONE', 'STATUS_OK'].includes(raw)) status = code ? 'OTP_RECEIVED' : 'COMPLETED'
+  else if (['COMPLETED', 'DONE', 'STATUS_OK'].includes(raw)) {
+    status = code ? 'OTP_RECEIVED' : 'COMPLETED'
+  }
+
   return {
     id: String(data.activationId || data.id || ''),
     phone_number: String(data.phoneNumber || data.phone_number || data.phone || ''),
@@ -343,39 +373,112 @@ function normalizeGrizzlyOrder(data = {}) {
 
 async function handleGrizzly(request, response, url, config) {
   const pathname = url.pathname
+
   if (pathname === '/api/grizzly/balance' && request.method === 'GET') {
     rejectUnknownQuery(url.searchParams, new Set())
+
     const data = await grizzlyRequest({ action: 'getBalance' }, config)
-    const value = typeof data === 'string' ? data.replace(/^ACCESS_BALANCE:/, '') : (data?.balance ?? data?.amount ?? data)
-    return sendJson(response, 200, { success: true, data: { balance: value } })
+
+    const value = typeof data === 'string'
+      ? data.replace(/^ACCESS_BALANCE:/, '')
+      : (data?.balance ?? data?.amount ?? data)
+
+    return sendJson(response, 200, {
+      success: true,
+      data: { balance: value },
+    })
   }
+
   if (pathname === '/api/grizzly/catalog' && request.method === 'GET') {
     rejectUnknownQuery(url.searchParams, new Set())
+
     const service = await findGrizzlyTikTokService(config)
-    return sendJson(response, 200, { success: true, data: { service, country: 12, countryName: 'USA (virtual)', prices: [0.015, 0.025] } })
+
+    return sendJson(response, 200, {
+      success: true,
+      data: {
+        service,
+        country: 12,
+        countryName: 'USA (virtual)',
+        prices: GRIZZLY_ALLOWED_PRICES,
+      },
+    })
   }
+
   if (pathname === '/api/grizzly/orders/create' && request.method === 'POST') {
     rejectUnknownQuery(url.searchParams, new Set())
+
     const body = await readJsonBody(request)
-    if (!body || typeof body !== 'object' || Array.isArray(body) || ![0.015, 0.025].includes(Number(body.maxPrice))) {
-      throw new HttpError(400, 'VALIDATION_ERROR', 'maxPrice chỉ được là 0.015 hoặc 0.025.')
+    const maxPrice = Number(body?.maxPrice)
+
+    if (
+      !body ||
+      typeof body !== 'object' ||
+      Array.isArray(body) ||
+      !GRIZZLY_ALLOWED_PRICES.includes(maxPrice)
+    ) {
+      throw new HttpError(
+        400,
+        'VALIDATION_ERROR',
+        `maxPrice chỉ được là: ${GRIZZLY_ALLOWED_PRICES.join(', ')}.`
+      )
     }
+
     const service = await findGrizzlyTikTokService(config)
-    const data = await grizzlyRequest({ action: 'getNumberV2', service, country: 12, maxPrice: Number(body.maxPrice) }, config)
-    if (!data || typeof data !== 'object' || !(data.activationId || data.id) || !(data.phoneNumber || data.phone_number)) {
-      throw new HttpError(502, 'GRIZZLY_INVALID_ORDER', 'GrizzlySMS không trả về activationId hoặc phoneNumber hợp lệ.')
+
+    const data = await grizzlyRequest({
+      action: 'getNumberV2',
+      service,
+      country: 12,
+      maxPrice,
+    }, config)
+
+    if (
+      !data ||
+      typeof data !== 'object' ||
+      !(data.activationId || data.id) ||
+      !(data.phoneNumber || data.phone_number)
+    ) {
+      throw new HttpError(
+        502,
+        'GRIZZLY_INVALID_ORDER',
+        'GrizzlySMS không trả về activationId hoặc phoneNumber hợp lệ.'
+      )
     }
+
     const order = normalizeGrizzlyOrder(data)
     order.country_calling_code = '1'
-    return sendJson(response, 200, { success: true, data: { orders: [order], failed_count: 0 } })
+
+    return sendJson(response, 200, {
+      success: true,
+      data: {
+        orders: [order],
+        failed_count: 0,
+      },
+    })
   }
+
   const match = pathname.match(/^\/api\/grizzly\/orders\/(\d+)$/)
+
   if (match && request.method === 'GET') {
     rejectUnknownQuery(url.searchParams, new Set())
-    const data = await grizzlyRequest({ action: 'getStatusV2', id: match[1] }, config)
-    const order = normalizeGrizzlyOrder({ ...(data && typeof data === 'object' ? data : {}), activationId: match[1] })
-    return sendJson(response, 200, { success: true, data: order })
+
+    const data = await grizzlyRequest({
+      action: 'getStatusV2',
+      id: match[1],
+    }, config)
+
+    const order = normalizeGrizzlyOrder({
+      ...(data && typeof data === 'object' ? data : {}),
+      activationId: match[1],
+    })
+
+    return sendJson(response, 200, {
+      success: true,
+      data: order,
+    })
   }
+
   return null
 }
 
@@ -400,8 +503,14 @@ function createApp({
 
       if (url.pathname.startsWith('/api/grizzly/')) {
         const handled = await handleGrizzly(request, response, url, config)
+
         if (handled !== null) return handled
-        return sendJson(response, 404, errorPayload('NOT_FOUND', 'GrizzlySMS API route không tồn tại.'))
+
+        return sendJson(
+          response,
+          404,
+          errorPayload('NOT_FOUND', 'GrizzlySMS API route không tồn tại.')
+        )
       }
 
       if (url.pathname.startsWith('/api/')) {
@@ -448,6 +557,7 @@ function createApp({
     } catch (error) {
       const status = error instanceof HttpError ? error.status : 500
       const code = error instanceof HttpError ? error.code : 'INTERNAL_ERROR'
+
       const message = error instanceof HttpError
         ? error.message
         : 'Lỗi máy chủ nội bộ.'
@@ -465,14 +575,11 @@ function openUrl(url) {
   if (process.env.NO_OPEN === '1') return
 
   const { exec } = require('node:child_process')
-  const { platform } = require('node:os')
+  const platform = process.platform
 
-  let command
-
-  if (platform() === 'win32') {
-    command = `start "" "${url}"`
-    exec(`cmd.exe /c ${command}`)
-  } else if (platform() === 'darwin') {
+  if (platform === 'win32') {
+    exec(`cmd.exe /c start "" "${url}"`)
+  } else if (platform === 'darwin') {
     exec('open "$URL"', {
       env: { ...process.env, URL: url },
     })
@@ -512,7 +619,7 @@ function startServer({
     const roomSettings = new Map()
     const roomRevisions = new Map()
 
-    const publishDevices = (roomId) => {
+    const publishDevices = roomId => {
       const devices = [
         ...(roomDevices.get(roomId)?.entries() || []),
       ].map(([socketId, deviceId]) => ({
@@ -536,7 +643,7 @@ function startServer({
 
       if (!provider) return null
 
-      const integerOrNull = (value) => {
+      const integerOrNull = value => {
         const number = Number(value)
         return Number.isSafeInteger(number) && number > 0 ? number : null
       }
@@ -567,7 +674,7 @@ function startServer({
       }
     }
 
-    io.on('connection', (socket) => {
+    io.on('connection', socket => {
 
       // Thiết bị tham gia phòng
       socket.on('join-room', ({ roomId, deviceId } = {}) => {
@@ -597,10 +704,8 @@ function startServer({
         roomDevices.get(roomId).set(socket.id, deviceId)
 
         // Gửi cấu hình mới nhất cho thiết bị vừa kết nối
-        const savedSettings = roomSettings.get(roomId) || null
-
         socket.emit('room-settings', {
-          settings: savedSettings,
+          settings: roomSettings.get(roomId) || null,
           revision: roomRevisions.get(roomId) || 0,
           senderDeviceId: null,
         })
@@ -648,15 +753,13 @@ function startServer({
           return
         }
 
-        const event = {
+        io.to(command.roomId).emit('room-command', {
           roomId: command.roomId,
           commandId: command.commandId,
           type: command.type,
           senderDeviceId: command.senderDeviceId,
           timestamp: Date.now(),
-        }
-
-        io.to(command.roomId).emit('room-command', event)
+        })
       })
 
       // Khi thiết bị ngắt kết nối
@@ -698,7 +801,7 @@ function startServer({
 }
 
 if (require.main === module) {
-  startServer().catch((error) => {
+  startServer().catch(error => {
     console.error(`Không thể khởi động server: ${error.message}`)
     process.exitCode = 1
   })
