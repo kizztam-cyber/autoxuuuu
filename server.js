@@ -6,8 +6,8 @@ const express = require('express')
 const { Server } = require('socket.io')
 
 // API KEY: cấu hình trong Render > Environment
-const SMSCODE_TOKEN = process.env.SMSCODE_TOKEN || ''
-const GRIZZLY_API_KEY = process.env.GRIZZLY_API_KEY || ''
+const SMSCODE_TOKEN = '59a73e18f8d9f465642abb9da227f336ca8734173b5259d6c2256e1c1962c1d2'
+const GRIZZLY_API_KEY =  'dd00afe86fb143948187acdbff3085ba'
 
 const GRIZZLY_BASE_URL = 'https://api.grizzlysms.com/stubs/handler_api.php'
 const DEFAULT_UPSTREAM = 'https://api.smscode.gg/v2'
